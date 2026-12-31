@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """세션 사무실: 이 컴퓨터의 Claude Code 세션을 사무실처럼 보여 주는 로컬 화면.
 
-실행:  python3 office.py            (끄기: Ctrl+C)
+실행:  python3 office.py            (끄기: Ctrl+C 또는 터미널 닫기)
 옵션:  --port 4777  --hours 24  --no-open  --demo
 
 - 세션 기록(~/.claude/projects)과 Git 상태를 읽기만 합니다. 설정도 고치지 않습니다.
@@ -14,7 +14,7 @@
 - '앱에서 열기'를 누르면 'claude --desktop --resume' 으로 그 세션을 엽니다.
 - 이 컴퓨터(127.0.0.1)에서만 열리고, 세션 내용을 밖으로 보내지 않습니다.
 """
-import argparse, json, mmap, os, re, secrets, select, shutil, subprocess, sys, threading, time, webbrowser
+import argparse, errno, json, mmap, os, re, secrets, select, shutil, subprocess, sys, threading, time, webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -956,7 +956,31 @@ def handler(office, port):
     return H
 
 
+def closed_check():
+    """켠 곳이 닫혔는지 묻는 함수를 돌려준다. 터미널에서 켰으면 그 터미널을, 아니면 켜 준 프로그램을 본다.
+
+    보통은 터미널을 닫을 때 운영체제가 함께 꺼 주지만, nohup 이나 &! 로 켜면 그 신호가 오지 않아 서버만 남는다."""
+    parent = os.getppid()
+
+    def lost_tty():
+        try:
+            os.close(os.open("/dev/tty", os.O_RDWR))
+        except OSError as e:
+            return e.errno
+        return 0
+    if lost_tty():
+        return lambda: os.getppid() != parent
+    return lambda: lost_tty() in (errno.ENXIO, errno.EIO)
+
+
+def close_with(srv, closed):
+    while not closed():
+        time.sleep(1)
+    srv.shutdown()
+
+
 def main():
+    closed = closed_check()
     a = argparse.ArgumentParser(description="Claude Code 세션을 사무실처럼 보여 줍니다. 보는 동안 토큰은 들지 않습니다.")
     a.add_argument("--port", type=int, default=4777)
     a.add_argument("--hours", type=float, default=24, help="최근 몇 시간 안의 세션을 볼지 (기본 24)")
@@ -982,8 +1006,9 @@ def main():
     threading.Thread(target=office.run, daemon=True).start()
     threading.Thread(target=office.ask_usage, daemon=True).start()
     threading.Thread(target=office.watch, daemon=True).start()
+    threading.Thread(target=close_with, args=(srv, closed), daemon=True).start()
     url = f"http://127.0.0.1:{o.port}/" + ("?demo" if o.demo else "")
-    print(f"세션 사무실이 열렸어요: {url}\n끄려면 Ctrl+C 를 누르세요.")
+    print(f"세션 사무실이 열렸어요: {url}\n끄려면 Ctrl+C 를 누르거나 이 터미널을 닫으세요.")
     if not o.no_open:
         webbrowser.open(url)
     try:
